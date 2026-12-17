@@ -1,10 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -18,6 +16,7 @@ env:
 
 jobs:
   test:
+    if: github.event.pull_request.draft == false
     name: Test
     runs-on: ubuntu-latest
     steps:
@@ -54,6 +53,7 @@ jobs:
           path: coverage.out
 
   lint:
+    if: github.event.pull_request.draft == false
     name: Lint
     runs-on: ubuntu-latest
     steps:
@@ -68,6 +68,7 @@ jobs:
           args: --config=${{ github.workspace }}/.golangci.yml
 
   vuln:
+    if: github.event.pull_request.draft == false
     name: Vulnerabilities
     runs-on: ubuntu-latest
     steps:
