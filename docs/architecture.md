@@ -45,10 +45,27 @@ The cascade never interprets `Data`. Rules may match its bytes, schemas inspect
 `Fields`, and custom stages may use either. This keeps the core useful for logs,
 events, documents, and application-defined records.
 
-Stages must not mutate a `Record`. In particular, `Data`, `Fields`, and `Meta`
-may be shared with later stages or concurrent consumers. A returned
+The caller or source owns the record's buffers and maps. Passing a `Record`
+by value shares the underlying storage. Keep it stable while consumers use it.
+A streaming source must not reuse a record's buffers on later calls to `Next`.
+
+Stages must treat `Data`, `Fields`, `Meta`, and any slices or maps inside
+`Fields` as read-only. Copy what you need to change. A returned
 `Classification.Reasons` slice is also read-only because a stage may reuse it
 across calls.
+
+### Binary records
+
+An in-memory `KindRecord` can carry arbitrary bytes in `Data` and a `[]float64`
+vector in `Fields`. In [`ExampleRecord_binary`](../example_test.go), a custom
+stage adds the weights of sensors whose reading is `0xff`.
+`WithGate` accepts the first score at exactly 0.75. The second score is 0.25,
+so the single-stage cascade returns `ErrUnclassified`.
+
+The built-in JSONL sink writes `Data` as a JSON string and replaces invalid
+UTF-8 with `U+FFFD`. To preserve the bytes, use a custom binary sink or
+base64-encode the payload before writing. The JSONL source puts the whole
+line in `Data`, so decode the base64 string from `Fields["data"]` yourself.
 
 ## Direct classification
 
