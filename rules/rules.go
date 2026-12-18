@@ -170,7 +170,8 @@ func (s *Stage) Classify(ctx context.Context, r classmesh.Record) (classmesh.Cla
 	if err := ctx.Err(); err != nil {
 		return classmesh.Classification{}, err
 	}
-	for _, rule := range s.rules {
+	for i := range s.rules {
+		rule := &s.rules[i]
 		if rule.match(r) {
 			return classmesh.Classification{
 				Category:   rule.category,
@@ -183,7 +184,7 @@ func (s *Stage) Classify(ctx context.Context, r classmesh.Record) (classmesh.Cla
 	return classmesh.Classification{}, classmesh.ErrUnclassified
 }
 
-func (cr compiledRule) match(r classmesh.Record) bool {
+func (cr *compiledRule) match(r classmesh.Record) bool {
 	if len(cr.base) > 0 && !anyHit(cr.base, r) {
 		return false
 	}

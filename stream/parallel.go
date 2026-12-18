@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 
 	domain "github.com/ClassMesh/classmesh"
@@ -42,9 +43,9 @@ func (e *Engine) runParallel(ctx context.Context) (Stats, error) {
 
 	work := make(chan *batch, e.workers)
 	results := make(chan *batch, e.workers+1)
-	credits := make(chan struct{}, e.workers)
+	credits := make(chan *batch, e.workers)
 	for i := 0; i < e.workers; i++ {
-		credits <- struct{}{}
+		credits <- nil
 	}
 
 	raw := make(chan rawItem, batchSize)
@@ -97,13 +98,13 @@ func (e *Engine) drainSource(ctx context.Context, raw chan<- rawItem) {
 }
 
 // batcher turns the raw feed into sequenced batches. A credit is an
-// admission slot that the writer returns after committing a batch.
+// admission slot. After the first use it carries a committed batch for reuse.
 type batcher struct {
 	ctx     context.Context
 	raw     <-chan rawItem
 	work    chan<- *batch
 	results chan<- *batch
-	credits <-chan struct{}
+	credits <-chan *batch
 	seq     int64
 	cur     *batch
 }
@@ -112,7 +113,7 @@ type batcher struct {
 // An idle feed flushes its partial batch instead of letting records stall.
 func (b *batcher) run() {
 	defer close(b.work)
-	b.cur = &batch{records: make([]domain.Record, 0, batchSize)}
+	b.cur = newBatch()
 	for {
 		if len(b.cur.records) == 0 {
 			select {
@@ -139,8 +140,8 @@ func (b *batcher) run() {
 			if !b.append(it, ok) {
 				return
 			}
-		case <-b.credits:
-			if !b.dispatch() {
+		case next := <-b.credits:
+			if !b.dispatch(next) {
 				b.finish(b.ctx.Err())
 				return
 			}
@@ -165,8 +166,8 @@ func (b *batcher) append(it rawItem, ok bool) bool {
 		if len(b.cur.records) > 0 {
 			sent := false
 			select {
-			case <-b.credits:
-				sent = b.dispatch()
+			case next := <-b.credits:
+				sent = b.dispatch(next)
 			case <-b.ctx.Done():
 			}
 			if !sent && err == nil {
@@ -180,22 +181,26 @@ func (b *batcher) append(it rawItem, ok bool) bool {
 	if len(b.cur.records) < batchSize {
 		return true
 	}
+	var next *batch
 	select {
-	case <-b.credits:
+	case next = <-b.credits:
 	case <-b.ctx.Done():
 		b.finish(b.ctx.Err())
 		return false
 	}
-	if !b.dispatch() {
+	if !b.dispatch(next) {
 		b.finish(b.ctx.Err())
 		return false
 	}
 	return true
 }
 
-// dispatch hands the current batch to the workers. The caller already holds
-// a credit. It returns false during shutdown.
-func (b *batcher) dispatch() bool {
+func newBatch() *batch {
+	return &batch{records: make([]domain.Record, 0, batchSize)}
+}
+
+// dispatch hands the current batch to the workers and takes the next buffer.
+func (b *batcher) dispatch(next *batch) bool {
 	b.cur.seq = b.seq
 	select {
 	case b.work <- b.cur:
@@ -203,7 +208,10 @@ func (b *batcher) dispatch() bool {
 		return false
 	}
 	b.seq++
-	b.cur = &batch{records: make([]domain.Record, 0, batchSize)}
+	if next == nil {
+		next = newBatch()
+	}
+	b.cur = next
 	return true
 }
 
@@ -218,10 +226,10 @@ func (b *batcher) finish(err error) {
 // credits cap the batches in flight below the channel capacity.
 func (e *Engine) classifyBatches(ctx context.Context, work <-chan *batch, results chan<- *batch) {
 	for b := range work {
-		b.outcomes = make([]outcome, len(b.records))
+		b.outcomes = slices.Grow(b.outcomes[:0], len(b.records))
 		for i := range b.records {
 			c, name, err := e.classify(ctx, b.records[i])
-			b.outcomes[i] = outcome{c: c, name: name, err: err}
+			b.outcomes = append(b.outcomes, outcome{c: c, name: name, err: err})
 			if err != nil {
 				break
 			}
@@ -240,7 +248,7 @@ type writer struct {
 // commitOrdered commits batches in order, returning one credit per commit.
 // The first error in sequence order wins. The bool reports an early halt so
 // the caller closes the source.
-func (e *Engine) commitOrdered(ctx context.Context, results <-chan *batch, credits chan<- struct{}) (Stats, error, bool) {
+func (e *Engine) commitOrdered(ctx context.Context, results <-chan *batch, credits chan<- *batch) (Stats, error, bool) {
 	w := &writer{e: e, ctx: ctx, stats: Stats{ByStage: make(map[string]int)}}
 	pending := make(map[int64]*batch, e.workers)
 	var next int64
@@ -262,7 +270,10 @@ func (e *Engine) commitOrdered(ctx context.Context, results <-chan *batch, credi
 			if err := w.commit(cur); err != nil {
 				return w.stats, err, true
 			}
-			credits <- struct{}{}
+			clear(cur.records)
+			clear(cur.outcomes)
+			cur.records = cur.records[:0]
+			credits <- cur
 			next++
 		}
 	}

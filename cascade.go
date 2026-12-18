@@ -97,7 +97,7 @@ func (c *Cascade) ClassifyBatch(ctx context.Context, records []Record) []Result 
 
 // ClassifyBatchConcurrent classifies records concurrently in input order.
 func (c *Cascade) ClassifyBatchConcurrent(ctx context.Context, records []Record, workers int) []Result {
-	if workers < 2 || len(records) < 2 {
+	if workers < 2 || len(records) <= chunkSize {
 		return c.ClassifyBatch(ctx, records)
 	}
 	chunks := (len(records) + chunkSize - 1) / chunkSize
