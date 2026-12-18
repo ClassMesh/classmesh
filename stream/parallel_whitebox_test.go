@@ -32,7 +32,7 @@ func TestCommitOrderedReordersFullWindow(t *testing.T) {
 	e.sink = out
 
 	results := make(chan *batch, workers+1)
-	credits := make(chan struct{}, workers)
+	credits := make(chan *batch, workers)
 	mkBatch := func(seq int64, ids ...string) *batch {
 		b := &batch{seq: seq}
 		for _, id := range ids {
@@ -55,6 +55,17 @@ func TestCommitOrderedReordersFullWindow(t *testing.T) {
 	}
 	if got := len(credits); got != workers {
 		t.Fatalf("credits released = %d, want exactly %d (one per committed batch)", got, workers)
+	}
+	for i := 0; i < workers; i++ {
+		b := <-credits
+		if b == nil || b.seq != int64(i) || len(b.records) != 0 || cap(b.records) < 2 || cap(b.outcomes) < 2 {
+			t.Fatalf("credit %d: expected reusable buffers, got %+v", i, b)
+		}
+		for j, r := range b.records[:2] {
+			if r.ID != "" || b.outcomes[:2][j].c.Category != "" {
+				t.Fatalf("batch %d still holds record or outcome %d", i, j)
+			}
+		}
 	}
 	entries := out.Entries()
 	for i, e := range entries {
@@ -83,7 +94,7 @@ func TestCommitOrderedFirstErrorBySequence(t *testing.T) {
 	}
 
 	results := make(chan *batch, 3)
-	credits := make(chan struct{}, 2)
+	credits := make(chan *batch, 2)
 	lateBatch := &batch{seq: 1,
 		records:  []domain.Record{{ID: "b1-r0"}},
 		outcomes: []outcome{{err: late}}}

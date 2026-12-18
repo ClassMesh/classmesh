@@ -57,15 +57,11 @@ type Field struct {
 	Type     Type
 }
 
-// constraint carries a compiled Field's two possible reason details, formatted
-// once at New time so a violation allocates nothing and the hot loop's struct
-// stays lean.
+// A constraint keeps its declaration index in the trie.
 type constraint struct {
 	index    int
 	required bool
 	typ      Type
-	missing  string
-	badType  string
 }
 
 // compiledField is what the flat classify path iterates per record: only the
@@ -121,22 +117,18 @@ func New(category string, fields []Field) (*Stage, error) {
 		if f.Path == "" {
 			return nil, errors.New("schema: field path is required")
 		}
-		c := constraint{
-			index:    i,
-			required: f.Required,
-			typ:      f.Type,
-			missing:  fmt.Sprintf("required field %s is missing", f.Path),
-			badType:  fmt.Sprintf("field %s is not a %s", f.Path, f.Type),
-		}
 		segments := fieldpath.Split(f.Path)
 		compiled = append(compiled, compiledField{segments: segments, required: f.Required, typ: f.Type})
-		details = append(details, reasonDetail{missing: c.missing, badType: c.badType})
+		details = append(details, reasonDetail{
+			missing: fmt.Sprintf("required field %s is missing", f.Path),
+			badType: fmt.Sprintf("field %s is not a %s", f.Path, f.Type),
+		})
 		flatDescents += len(segments)
 		cur := root
 		for _, seg := range segments {
 			cur = cur.child(seg)
 		}
-		cur.constraints = append(cur.constraints, c)
+		cur.constraints = append(cur.constraints, constraint{index: i, required: f.Required, typ: f.Type})
 	}
 	root.compress()
 	s := &Stage{category: category, fields: compiled, details: details}
@@ -180,18 +172,21 @@ func (s *Stage) Classify(ctx context.Context, r classmesh.Record) (classmesh.Cla
 	return classmesh.Classification{Category: s.category, Confidence: 1, Stage: Name, Reasons: out}, nil
 }
 
-// classifyTrie walks the trie once, recording violations by declaration index,
-// then restores declaration order.
+// Each declaration can have at most one violation.
 func (s *Stage) classifyTrie(fields map[string]any) []classmesh.Reason {
-	var acc reasons
+	acc := reasons{size: len(s.fields)}
 	walk(s.root, fields, fields != nil, &acc)
-	if len(acc.pending) == 0 {
+	if acc.count == 0 {
 		return nil
 	}
-	acc.sort()
-	out := make([]classmesh.Reason, len(acc.pending))
-	for i := range acc.pending {
-		out[i] = acc.pending[i].reason
+	out := make([]classmesh.Reason, 0, acc.count)
+	for i, v := range acc.byField {
+		switch v {
+		case missing:
+			out = append(out, missingReason(s.details[i].missing))
+		case badType:
+			out = append(out, typeReason(s.details[i].badType))
+		}
 	}
 	return out
 }
@@ -293,12 +288,12 @@ func walk(n *node, value any, found bool, acc *reasons) {
 func checkOne(c *constraint, value any, found bool, acc *reasons) {
 	if !found {
 		if c.required {
-			acc.add(c.index, missingReason(c.missing))
+			acc.add(c.index, missing)
 		}
 		return
 	}
 	if c.typ != Any && !matchesType(value, c.typ) {
-		acc.add(c.index, typeReason(c.badType))
+		acc.add(c.index, badType)
 	}
 }
 
@@ -319,37 +314,26 @@ func descend(obj map[string]any, segments []string) (any, bool) {
 	return cur, true
 }
 
-// pendingReason is a violation tagged with its declaration index so the trie
-// walk's order can be restored to declaration order.
-type pendingReason struct {
-	index  int
-	reason classmesh.Reason
-}
+type violation uint8
 
-// reasons collects violations lazily: the backing slice is allocated on the
-// first add, so a valid record stays allocation-free.
+const (
+	missing violation = iota + 1
+	badType
+)
+
+// Allocate one byte per declaration only after the first violation.
 type reasons struct {
-	pending []pendingReason
+	size    int
+	count   int
+	byField []violation
 }
 
-func (a *reasons) add(index int, r classmesh.Reason) {
-	if a.pending == nil {
-		a.pending = make([]pendingReason, 0, firstViolationCap)
+func (a *reasons) add(index int, v violation) {
+	if a.byField == nil {
+		a.byField = make([]violation, a.size)
 	}
-	a.pending = append(a.pending, pendingReason{index: index, reason: r})
-}
-
-func (a *reasons) sort() {
-	p := a.pending
-	for i := 1; i < len(p); i++ {
-		x := p[i]
-		j := i - 1
-		for j >= 0 && p[j].index > x.index {
-			p[j+1] = p[j]
-			j--
-		}
-		p[j+1] = x
-	}
+	a.byField[index] = v
+	a.count++
 }
 
 func matchesType(v any, t Type) bool {
