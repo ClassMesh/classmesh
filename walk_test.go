@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"strings"
@@ -120,6 +121,39 @@ func TestWalkPerStageGateEscalates(t *testing.T) {
 	classification, err := cascade.Classify(context.Background(), Record{})
 	if err != nil || classification.Stage != "high" {
 		t.Fatalf("Classify() = (%+v, %v), want high classified after the per-stage gate", classification, err)
+	}
+}
+
+func TestWalkCombinedGates(t *testing.T) {
+	boom := errors.New("read failed")
+	for _, tc := range []struct {
+		name   string
+		gate   float64
+		score  float64
+		err    error
+		winner string
+	}{
+		{"at both gates", 0.9, 0.9, nil, "local"},
+		{"below stage gate", 0.95, 0.9, nil, "fallback"},
+		{"below cascade gate", 0.8, math.Nextafter(0.9, 0), nil, "fallback"},
+		{"wrapped miss", 0.9, 0, fmt.Errorf("no match: %w", ErrUnclassified), "fallback"},
+		{"stage failure", 0.9, 0, boom, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := decides("inner", "x", tc.score)
+			first.err = tc.err
+			local := WithName(WithGate(first, mustGate(t, tc.gate)), "local")
+			c := newWalk(t, []Stage{local, decides("fallback", "y", 1)}, 0.9, nil)
+			got, err := c.Classify(context.Background(), Record{})
+			if tc.winner == "" {
+				var se *StageError
+				if !errors.As(err, &se) || se.Stage != "local" || !errors.Is(err, boom) {
+					t.Fatalf("Classify() error = %v, want local stage failure", err)
+				}
+			} else if err != nil || got.Stage != tc.winner {
+				t.Fatalf("Classify() = %+v, %v, want %s", got, err, tc.winner)
+			}
+		})
 	}
 }
 
