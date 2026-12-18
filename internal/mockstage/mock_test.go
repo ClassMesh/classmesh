@@ -29,8 +29,8 @@ func TestFirstMatcherWins(t *testing.T) {
 	if c.Category != "billing" || c.Confidence != 0.93 {
 		t.Fatalf("Classify() = %+v, want billing at 0.93 (first matcher wins)", c)
 	}
-	if c.Stage != Name {
-		t.Fatalf("Stage = %q, want %q", c.Stage, Name)
+	if c.Stage != Name || s.Name() != Name {
+		t.Fatalf("Stage = %q, Name() = %q, want %q", c.Stage, s.Name(), Name)
 	}
 	if len(c.Reasons) != 1 || c.Reasons[0].Code != Name {
 		t.Fatalf("Reasons = %+v, want one mock reason", c.Reasons)

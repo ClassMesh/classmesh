@@ -96,6 +96,23 @@ func BenchmarkClassifyManyFieldsViolating(b *testing.B) {
 	benchClassify(b, manyFieldSchema(b), violatingManyFieldRecord())
 }
 
+// Interleaved paths put trie traversal and declaration order at odds.
+func BenchmarkInterleavedViolations(b *testing.B) {
+	for _, n := range []int{16, 128, 1024} {
+		b.Run(fmt.Sprintf("fields=%d", n), func(b *testing.B) {
+			fields := make([]Field, n)
+			for i := range fields {
+				fields[i] = Field{Path: fmt.Sprintf("group%d.f%d", i%8, i), Required: true}
+			}
+			s, err := New("invalid", fields)
+			if err != nil {
+				b.Fatal(err)
+			}
+			benchClassify(b, s, domain.Record{})
+		})
+	}
+}
+
 // smallSchema is the 1-3 field shape of today's real schemas; the trie must not
 // regress it.
 func smallSchema(b *testing.B) *Stage {

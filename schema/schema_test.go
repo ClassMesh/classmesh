@@ -40,7 +40,7 @@ func TestMissingRequiredFieldIsClassified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Classify() error = %v", err)
 	}
-	if c.Category != "invalid" || c.Stage != Name || c.Confidence != 1 {
+	if c.Category != "invalid" || c.Stage != Name || s.Name() != Name || c.Confidence != 1 {
 		t.Fatalf("Classify() = %+v, want invalid/schema/1", c)
 	}
 	if len(c.Reasons) != 1 || c.Reasons[0].Code != "missing" {
@@ -153,6 +153,27 @@ func TestTrieMatchesFlatSemantics(t *testing.T) {
 		}
 		if !reflect.DeepEqual(gotC.Reasons, wantReasons) {
 			t.Fatalf("record %d: Reasons = %+v, want %+v", i, gotC.Reasons, wantReasons)
+		}
+	}
+}
+
+func TestTriePrefixAndRepeatedConstraints(t *testing.T) {
+	s := mustNew(t,
+		Field{Path: "user.profile.name", Required: true, Type: String},
+		Field{Path: "request.id", Required: true, Type: Number},
+		Field{Path: "user", Required: true, Type: Bool},
+		Field{Path: "user.profile.name", Required: true, Type: Number},
+		Field{Path: "request.ok", Required: true, Type: Bool},
+	)
+	for _, fields := range []map[string]any{
+		nil,
+		{"user": map[string]any{"profile": false}},
+		{"user": map[string]any{"profile": map[string]any{"name": "sam"}}},
+	} {
+		got, err := s.Classify(context.Background(), event(fields))
+		want, wantErr := classifyNaive(s, fields)
+		if !errors.Is(err, wantErr) || !reflect.DeepEqual(got.Reasons, want) {
+			t.Fatalf("fields %v: got %v, %v, want %v, %v", fields, got.Reasons, err, want, wantErr)
 		}
 	}
 }

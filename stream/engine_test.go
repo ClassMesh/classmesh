@@ -64,6 +64,10 @@ func TestNewValidatesOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("classmesh.New() error = %v", err)
 	}
+	e, err := New(Options{Source: src, Cascade: mesh, Sink: snk})
+	if err != nil || e.logger != slog.Default() {
+		t.Fatalf("New() = %v, %v, want the default logger", e, err)
+	}
 
 	cases := []struct {
 		name    string
@@ -153,26 +157,57 @@ func TestRunWithoutReviewSinkDropsUnclassified(t *testing.T) {
 }
 
 func TestRunWarnsOnceForManyDrops(t *testing.T) {
-	var logBuf bytes.Buffer
-	src := source.NewInMemory(records("garbage one", "garbage two", "garbage three"))
-	e, err := newTestEngine(testOptions{
-		Source: src,
-		Stages: []domain.Stage{stage.NewStatic("rules", nil)},
-		Sink:   sink.NewInMemory(),
-		Logger: slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
-	})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
+	for _, workers := range []int{0, 4} {
+		var buf bytes.Buffer
+		stats, err := runEngine(t, testOptions{
+			Source:  source.NewInMemory(records("first", "second", "third")),
+			Stages:  []domain.Stage{stage.NewStatic("rules", nil)},
+			Sink:    sink.NewInMemory(),
+			Logger:  slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			Workers: workers,
+		})
+		if err != nil || stats.Reviewed != 3 {
+			t.Fatalf("workers=%d: Run() = %+v, %v, want three drops", workers, stats, err)
+		}
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("workers=%d: want three log lines, got %q", workers, buf.String())
+		}
+		for i, id := range []string{"first", "second", "third"} {
+			level := "DEBUG"
+			if i == 0 {
+				level = "WARN"
+			}
+			if !strings.Contains(lines[i], "level="+level) || !strings.Contains(lines[i], "record="+id) || !strings.Contains(lines[i], "unclassified") {
+				t.Fatalf("workers=%d: want %s for %s, got %q", workers, level, id, lines[i])
+			}
+		}
 	}
-	stats, err := e.Run(context.Background())
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if stats.Reviewed != 3 {
-		t.Fatalf("stats = %+v, want Reviewed=3", stats)
-	}
-	if n := strings.Count(logBuf.String(), "unclassified"); n != 1 {
-		t.Fatalf("warn logged %d times, want exactly once for the whole run:\n%s", n, logBuf.String())
+}
+
+func TestBatcherCancellationWithoutCredit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		size int
+		item rawItem
+		ok   bool
+	}{
+		{"full batch", batchSize - 1, rawItem{}, true},
+		{"partial batch", 1, rawItem{err: source.ErrDrained}, true},
+		{"closed feed", 0, rawItem{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := make(chan *batch, 1)
+			b := batcher{ctx: ctx, results: results, cur: &batch{records: sequentialRecords(tc.size)}}
+			if b.append(tc.item, tc.ok) || len(results) != 1 {
+				t.Fatal("cancelled batcher should stop and emit a terminal batch")
+			}
+			if end := <-results; !end.terminal || end.seq != 0 || !errors.Is(end.srcErr, context.Canceled) {
+				t.Fatalf("terminal batch = %+v, want cancellation before dispatch", end)
+			}
+		})
 	}
 }
 
